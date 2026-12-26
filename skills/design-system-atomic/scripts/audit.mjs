@@ -560,7 +560,7 @@ for (const file of appCode) {
       inlineStyles.push({ at, bad, body: body.trim().slice(0, 90) });
     }
     if (isComp) {
-      for (const m of l.matchAll(/(?<!\b(?:href|to|id|hash|path|link|url|anchor)\s*[=:]\s*\{?\s*)["'`](#[0-9a-fA-F]{3,8}|(?:oklch|oklab|rgba?|hsla?|hwb)\([^)]*\))["'`]/gi)) if (!/\$\{|var\(/.test(m[1]) && /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$|\(/i.test(m[1])) codeColors.push({ at, v: m[1] });
+      for (const m of l.matchAll(/(?<!\b(?:href|to|id|hash|path|link|url|anchor)\s*[=:]\s*\{?\s*)["'`](#[0-9a-fA-F]{3,8}|(?:oklch|oklab|rgba?|hsla?|hwb)\([^)]*\)|(?:lab|lch)\(\s*(?:[\d.+-]|none\b)[^)]*\)|color\(\s*(?!from\b)[a-z-][\w-]*\s+(?:[\d.+-]|none\b)[^)]*\))["'`]/gi)) if (!/\$\{|var\(/.test(m[1]) && /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$|\(/i.test(m[1])) codeColors.push({ at, v: m[1] });
       for (const m of l.matchAll(/["'`](-?\d*\.?\d+px)["'`]/g)) if (!/^-?0?\.?0+px$/.test(m[1])) codePx.push({ at, v: m[1] });
     }
   });
