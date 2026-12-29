@@ -36,7 +36,9 @@ if (process.argv.some((a) => a === "--help" || a === "-h")) {
 const args = { tokens: [], ds: [], app: [], ignore: [], themes: [], md: false, max: 15, icons: [16, 20], strict: false, tailwind: undefined, config: null, built: false };
 {
   let k = null;
+  const needsValue = ["max", "icons", "config"];
   for (const a of process.argv.slice(2)) {
+    if (a.startsWith("--") && needsValue.includes(k)) { console.error(`Missing value for --${k}. See --help.`); process.exit(2); }
     if (a === "--md") { args.md = true; k = null; }
     else if (a === "--strict") { args.strict = true; k = null; }
     else if (a === "--built") { args.built = true; k = null; }
@@ -50,6 +52,7 @@ const args = { tokens: [], ds: [], app: [], ignore: [], themes: [], md: false, m
     else if (k === "config") { args.config = path.resolve(a); k = null; }
     else if (k && Array.isArray(cli[k])) cli[k].push(path.resolve(a));
   }
+  if (needsValue.includes(k)) { console.error(`Missing value for --${k}. See --help.`); process.exit(2); }
 }
 let source = "command line";
 const cfgPath = args.config || (fs.existsSync("ds.config.json") ? path.resolve("ds.config.json") : null);
@@ -213,7 +216,9 @@ if (args.built) {
 const stripVars = (v) => { let s = v, p; do { p = s; s = s.replace(/var\(--[\w-]+(,[^()]*)?\)/g, "T"); } while (s !== p); return s; };
 function rawKinds(prop, value) {
   // Quoted text (including escaped quotes) is content, not a design value.
-  const v = stripVars(value.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, " ")), out = [];
+  const unquoted = value.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, " ");
+  // Ignore URL fragments such as #fade, keeping any fallback color after the URL.
+  const v = stripVars(unquoted.replace(/(?<![\w-])url\((?:\\[\s\S]|[^()\\])*\)/gi, " ")), out = [];
   for (const m of v.matchAll(/(?<![\w.-])(-?\d*\.?\d+)px\b/gi)) if (+m[1] !== 0) out.push(m[0].toLowerCase());
   for (const m of v.matchAll(/(?<![\w.-])(-?\d*\.?\d+)rem\b/gi)) if (+m[1] !== 0) out.push(m[0].toLowerCase());
   for (const m of v.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) out.push(m[0]);
@@ -223,7 +228,7 @@ function rawKinds(prop, value) {
   if (/^(line-height)$/.test(prop) && /^\d*\.?\d+$/.test(v)) out.push("line-height " + v);
   if (/^(letter-spacing)$/.test(prop) && /em\b/.test(v)) out.push("letter-spacing " + v);
   if (/^z-index$/.test(prop) && /^\d+$/.test(v)) out.push("z-index " + v);
-  for (const m of v.matchAll(/(?<![\w.-])\d+ms\b/g)) out.push(m[0]);
+  for (const m of v.matchAll(/(?<![\w.-])(\d*\.?\d+)(ms|s)\b/g)) if (+m[1] * (m[2] === "s" ? 1000 : 1) >= 1) out.push(m[0]);
   return out;
 }
 const raw = []; // {file,line,prop,kind}
@@ -528,10 +533,65 @@ const LIB_CLASS = /^(Mui[A-Z-]|chakra-|mantine-|ant-)/;
 const used = new Map(); // class -> [file:line]
 const inlineStyles = [], arbitrary = [], codeColors = [], icons = new Map(); // icons: size -> [file:line]
 const palette = [], sxRaw = [], codePx = [];
+// Blank JS/JSX comments (//, /* */, {/* */}) while preserving strings, URLs (`://`), and line numbers.
+// In Markdown/MDX files, only blank JSX `{/* ... */}` comments so prose like `src/*` is left alone.
+function stripJsComments(src, mdx = false) {
+  let out = "", i = 0;
+  if (mdx) {
+    while (i < src.length) {
+      if (src[i] === "{" && src[i + 1] === "/" && src[i + 2] === "*") {
+        out += "   "; i += 3;
+        while (i < src.length && !(src[i] === "*" && src[i + 1] === "/" && src[i + 2] === "}")) {
+          out += src[i] === "\n" ? "\n" : " "; i++;
+        }
+        if (i < src.length) { out += "   "; i += 3; }
+      } else {
+        out += src[i]; i++;
+      }
+    }
+    return out;
+  }
+  while (i < src.length) {
+    const c = src[i], n = src[i + 1];
+    if (c === "/" && n === "/" && src[i - 1] !== ":" && src[i - 1] !== "\\") {
+      while (i < src.length && src[i] !== "\n") { out += " "; i++; }
+    } else if (c === "/" && n === "*" && src[i - 1] !== "\\") {
+      const end = src.indexOf("*/", i + 2);
+      if (end !== -1) {
+        out += "  "; i += 2;
+        while (i < end) {
+          out += src[i] === "\n" ? "\n" : " "; i++;
+        }
+        out += "  "; i += 2;
+      } else {
+        out += c; i++;
+      }
+    } else if (c === '"' || (c === "'" && !/\w/.test(src[i - 1] || ""))) {
+      const q = c; out += c; i++;
+      while (i < src.length && src[i] !== q && src[i] !== "\n") {
+        if (src[i] === "\\" && i + 1 < src.length) { out += src[i] + src[i + 1]; i += 2; }
+        else { out += src[i]; i++; }
+      }
+      if (i < src.length) { out += src[i]; i++; }
+    } else if (c === "`") {
+      out += c; i++;
+      while (i < src.length && src[i] !== "`") {
+        if (src[i] === "\\" && i + 1 < src.length) { out += src[i] + src[i + 1]; i += 2; }
+        else { out += src[i]; i++; }
+      }
+      if (i < src.length) { out += src[i]; i++; }
+    } else {
+      out += c; i++;
+    }
+  }
+  return out;
+}
+
 const pairs = new Map(); // "text-gray-950 dark:text-white" -> count
 for (const file of appCode) {
   const lines = readCode(file).split("\n");
   const isComp = /\.(tsx|jsx|mdx|md|vue|svelte|astro)$/.test(file) || (/\.[jt]s$/.test(file) && /from\s+["'](react|@mui\/|@emotion\/|styled-components|@chakra-ui\/|@mantine\/)/.test(lines.join("\n"))); // React in .js
+  const codeLines = isComp ? stripJsComments(lines.join("\n"), /\.mdx?$/.test(file)).split("\n") : lines;
   const blocks = styleBlocks(lines.join("\n"));
   const styleAt = new Map(blocks.filter((b) => b.kind === "style").map((b) => [b.line, b]));
   let fence = false; // inside a ``` block of an .mdx page (code shown to readers)
@@ -566,8 +626,9 @@ for (const file of appCode) {
       inlineStyles.push({ at, bad, body: body.trim().slice(0, 90) });
     }
     if (isComp) {
-      for (const m of l.matchAll(/(?<!\b(?:href|to|id|hash|path|link|url|anchor)\s*[=:]\s*\{?\s*)["'`](#[0-9a-fA-F]{3,8}|(?:oklch|oklab|rgba?|hsla?|hwb)\([^)]*\)|(?:lab|lch)\(\s*(?:[\d.+-]|none\b)[^)]*\)|color\(\s*(?!from\b)[a-z-][\w-]*\s+(?:[\d.+-]|none\b)[^)]*\))["'`]/gi)) if (!/\$\{|var\(/.test(m[1]) && /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$|\(/i.test(m[1])) codeColors.push({ at, v: m[1] });
-      for (const m of l.matchAll(/["'`](-?\d*\.?\d+px)["'`]/g)) if (!/^-?0?\.?0+px$/.test(m[1])) codePx.push({ at, v: m[1] });
+      const cl = codeLines[i];
+      for (const m of cl.matchAll(/(?<!\b(?:href|to|id|hash|path|link|url|anchor)\s*[=:]\s*\{?\s*)["'`](#[0-9a-fA-F]{3,8}|(?:oklch|oklab|rgba?|hsla?|hwb)\([^)]*\)|(?:lab|lch)\(\s*(?:[\d.+-]|none\b)[^)]*\)|color\(\s*(?!from\b)[a-z-][\w-]*\s+(?:[\d.+-]|none\b)[^)]*\))["'`]/gi)) if (!/\$\{|var\(/.test(m[1]) && /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$|\(/i.test(m[1])) codeColors.push({ at, v: m[1] });
+      for (const m of cl.matchAll(/["'`](-?\d*\.?\d+px)["'`]/g)) if (!/^-?0?\.?0+px$/.test(m[1])) codePx.push({ at, v: m[1] });
     }
   });
   // sx / styled() objects (MUI, Chakra, Emotion): every line, not only the first.
